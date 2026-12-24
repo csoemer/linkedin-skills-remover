@@ -9,6 +9,7 @@
     var MAX_PER_RUN = 100;         // LinkedIn profile skills ceiling per run
     var MAX_SCROLL_PASSES = 60;
     var DRY_RUN = true;            // preview only; set false to actually delete
+    var ENDORSEMENT_PROTECTION = true; // keep skills that have endorsements; set false to delete them too
 
     function visible(el) {
         return !!(el && el.offsetParent !== null);
@@ -39,6 +40,73 @@
         ).filter(function (a) {
             var label = (a.getAttribute('aria-label') || '').trim();
             return visible(a) && /^edit .+ skill$/i.test(label);
+        });
+    }
+
+    // Text of an element with spaces between its pieces, so "Go" + "0 endorsements" stays two words.
+    function spacedText(el) {
+        var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        var parts = [];
+        while (walker.nextNode()) parts.push(walker.currentNode.nodeValue);
+        return parts.join(' ').replace(/\s+/g, ' ').trim();
+    }
+
+    // True if text shows endorsements. Ignores "0 endorsements" and "Endorsement settings".
+    function hasEndorsementText(text) {
+        return /endors/i.test(text.replace(/endorsements? settings|\b(0|no) endorsements?( yet)?/gi, ' '));
+    }
+
+    // Largest block around an edit link that contains no other skill's edit link.
+    function skillCard(link) {
+        var href = link.getAttribute('href');
+        var node = link;
+        while (node.parentElement && !/^(MAIN|BODY)$/.test(node.parentElement.tagName)) {
+            var others = Array.prototype.slice.call(
+                node.parentElement.querySelectorAll('a[href*="/details/skills/edit/forms/"]')
+            ).some(function (a) { return a.getAttribute('href') !== href; });
+            if (others) break;
+            node = node.parentElement;
+        }
+        return node;
+    }
+
+    // Returns 'endorsed', 'clear', or 'unknown'. Only 'clear' skills are deleted when protection is on.
+    function endorsementStatus(link) {
+        var card = skillCard(link);
+        var text = spacedText(card);
+        var labels = Array.prototype.slice.call(card.querySelectorAll('[aria-label]'))
+            .map(function (e) { return e.getAttribute('aria-label'); }).join(' | ');
+        if (hasEndorsementText(text) || hasEndorsementText(labels) || card.querySelector('a[href*="endors" i]')) {
+            return 'endorsed';
+        }
+        var name = (link.getAttribute('aria-label') || '').trim().replace(/^edit /i, '').replace(/ skill$/i, '');
+        return text.toLowerCase().indexOf(name.replace(/\s+/g, ' ').toLowerCase()) === -1 ? 'unknown' : 'clear';
+    }
+
+    // True if the page shows endorsements that can't be matched to a skill (e.g. LinkedIn changed its layout).
+    function hasUnmatchedEndorsements() {
+        var cards = skillEditLinks().map(skillCard);
+        var root = document.querySelector('main') || document.body;
+        var pattern = /[1-9][\d,.]*\+?\s*(\w+\s+)?endorse|endorsed by/i;
+        return Array.prototype.slice.call(root.querySelectorAll('*')).some(function (el) {
+            if (/^(SCRIPT|STYLE|CODE|TEMPLATE)$/.test(el.tagName) || !visible(el) || !pattern.test(el.textContent || '')) return false;
+            if (Array.prototype.slice.call(el.children).some(function (c) { return pattern.test(c.textContent || ''); })) return false;
+            return !cards.some(function (c) { return c.contains(el); });
+        });
+    }
+
+    // Unskipped skills that may be deleted. Records protected skills as it finds them.
+    function findCandidates() {
+        return skillEditLinks().filter(function (a) {
+            var href = a.getAttribute('href');
+            if (skippedHrefs[href] || protectedHrefs[href]) return false;
+            if (!ENDORSEMENT_PROTECTION) return true;
+            var status = endorsementStatus(a);
+            if (status === 'clear') return true;
+            protectedHrefs[href] = true;
+            console.log('🛡️ [PROTECTED] ' + (a.getAttribute('aria-label') || href).trim() +
+                (status === 'endorsed' ? ' - has endorsements' : ' - could not check endorsements, keeping it'));
+            return false;
         });
     }
 
@@ -115,26 +183,28 @@
     var deleted = 0;
     var consecutiveFailures = 0;
     var skippedHrefs = {};
+    var protectedHrefs = {};
 
-    console.log('🚀 RATE-PACED SKILLS PURGE STARTED (cap: ' + MAX_PER_RUN + ', jitter: ' + MIN_PAUSE_MS + '-' + MAX_PAUSE_MS + 'ms, dryRun: ' + DRY_RUN + ')');
+    console.log('🚀 RATE-PACED SKILLS PURGE STARTED (cap: ' + MAX_PER_RUN + ', jitter: ' + MIN_PAUSE_MS + '-' + MAX_PAUSE_MS + 'ms, dryRun: ' + DRY_RUN + ', endorsementProtection: ' + ENDORSEMENT_PROTECTION + ')');
 
     try {
         await loadAllSkills();
 
         while (deleted < MAX_PER_RUN) {
-            var candidates = skillEditLinks().filter(function (a) {
-                return !skippedHrefs[a.getAttribute('href')];
-            });
+            if (ENDORSEMENT_PROTECTION && hasUnmatchedEndorsements()) {
+                console.log('🛑 Found endorsements that could not be matched to a skill. Stopping so nothing endorsed is deleted.');
+                break;
+            }
+
+            var candidates = findCandidates();
 
             if (candidates.length === 0) {
                 await loadAllSkills();
-                candidates = skillEditLinks().filter(function (a) {
-                    return !skippedHrefs[a.getAttribute('href')];
-                });
-                if (candidates.length === 0) {
-                    console.log('🎉 No remaining unskipped skills found in this run.');
+                if (findCandidates().length === 0) {
+                    console.log('🎉 No remaining skills to delete in this run.');
                     break;
                 }
+                continue; // re-check newly loaded skills from the top
             }
 
             var target = candidates[0];
@@ -151,9 +221,14 @@
             console.log('🗑️ Deleting #' + (deleted + 1) + '/' + MAX_PER_RUN + ' | Remaining visible: ' + candidates.length);
 
             var success = false;
+            var endorsedLate = false;
 
             for (var attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 try {
+                    if (ENDORSEMENT_PROTECTION && target.isConnected && endorsementStatus(target) !== 'clear') {
+                        endorsedLate = true;
+                        break;
+                    }
                     target.scrollIntoView({ behavior: 'instant', block: 'center' });
                     await sleep(randBetween(250, 500));
                     target.click();
@@ -182,6 +257,8 @@
                     await sleep(randBetween(2000, 3500) * attempt);
                 }
             }
+
+            if (endorsedLate) continue; // findCandidates() will log and protect it
 
             if (success) {
                 deleted++;
@@ -212,5 +289,5 @@
         closeAllModals();
     }
 
-    console.log('🏁 RUN COMPLETE — Counted: ' + deleted + ' | Skipped this run: ' + Object.keys(skippedHrefs).length);
+    console.log('🏁 RUN COMPLETE — Counted: ' + deleted + ' | Protected: ' + Object.keys(protectedHrefs).length + ' | Skipped this run: ' + Object.keys(skippedHrefs).length);
 })();

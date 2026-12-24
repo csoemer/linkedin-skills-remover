@@ -25,3 +25,9 @@ Skipped items are stored in `skippedHrefs` for the current run so one stubborn m
 
 ## 4. Browser blocks pasting into Console
 Modern Chromium-based browsers show a self-XSS warning before allowing paste. Type `allow pasting` and press **Enter**, then paste the audited script.
+
+## 5. A skill was marked `[PROTECTED]` and kept
+The script found endorsements on that skill, or couldn't check it. To delete endorsed skills too, set `ENDORSEMENT_PROTECTION = false`. Their endorsements will be permanently lost.
+
+## 6. `Found endorsements that could not be matched to a skill`
+LinkedIn may have changed its page layout, so the script stopped instead of risking an endorsed skill. Don't turn protection off to get past this if you have endorsements you want to keep.
