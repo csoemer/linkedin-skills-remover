@@ -24,6 +24,8 @@ Running 100 rapid delete clicks in a tight loop creates a predictable request pa
 
 This free script removes skills from your own LinkedIn profile in bulk, up to 100 per run, instead of one at a time. Skills with endorsements are kept unless you turn that protection off. It runs in the browser console on your Skills page, with no extension to install. It starts in preview mode, so you can see what it would remove before deleting anything.
 
+> **Status:** Preview, deletion and endorsement protection tested on LinkedIn in Brave (macOS), December 2026. LinkedIn may change its page at any time, so always run the preview first.
+
 ## Quick Start
 
 1. Open your LinkedIn skills page:
